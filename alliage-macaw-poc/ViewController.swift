@@ -7,6 +7,7 @@
 //
 
 import UIKit
+import PhotosUI
 import Macaw
 
 /// Annotation drawing screen. All drawing state and rules live in
@@ -75,6 +76,7 @@ class ViewController: UIViewController {
         setupCanvasEvents()
         setupInputContainer()
         setupColorSelector()
+        setupImageTool()
         bindViewModel()
     }
 
@@ -148,6 +150,8 @@ class ViewController: UIViewController {
         }
 
         imageView.backgroundColor = .darkGray
+        imageView.contentMode = .scaleAspectFit
+        imageView.clipsToBounds = true
 
         imageScrollView.contentSize = CGSize(width: backgroundView.frame.width, height: backgroundView.frame.height)
 
@@ -216,6 +220,15 @@ class ViewController: UIViewController {
         view.bringSubviewToFront(selectorBackground)
     }
 
+    /// Adds an "Image" tool button to the toolbar that lets the user pick a
+    /// photo to display as the drawing background.
+    private func setupImageTool() {
+        let imageToolButton = UIButton(type: .roundedRect)
+        imageToolButton.setTitle("Image", for: .normal)
+        imageToolButton.addTarget(self, action: #selector(imageTool), for: .touchUpInside)
+        buttonsStackView.insertArrangedSubview(imageToolButton, at: 0)
+    }
+
     private func setupInputContainer() {
         view.addSubview(messageInputContainerView)
         messageInputContainerView.translatesAutoresizingMaskIntoConstraints = false
@@ -247,6 +260,13 @@ class ViewController: UIViewController {
               let keyboardFrame = (userInfo[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue else { return }
 
         let isKeyboardShowing = notification.name == UIResponder.keyboardWillShowNotification
+
+        // On iPad with a hardware keyboard attached, focusing a text field posts
+        // a zero-height "keyboard will hide" notification (the software keyboard is
+        // suppressed). Ignore it so it isn't treated as a real dismissal, which
+        // would end text editing and delete the just-created empty text.
+        if !isKeyboardShowing && keyboardFrame.height == 0 { return }
+
         viewModel.isKeyboardVisible = isKeyboardShowing
 
         if isKeyboardShowing {
@@ -316,6 +336,38 @@ class ViewController: UIViewController {
     @IBAction func colorTool(_ sender: UIButton) {
         colorSelectorViewModel.annotationId = viewModel.activeAnnotationId
         selectorBackground.isHidden = false
+    }
+
+    @objc private func imageTool() {
+        guard #available(iOS 14.0, *) else { return }
+
+        var configuration = PHPickerConfiguration()
+        configuration.filter = .images
+        configuration.selectionLimit = 1
+
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = self
+        present(picker, animated: true)
+    }
+}
+
+// MARK: - PHPickerViewControllerDelegate
+
+@available(iOS 14.0, *)
+extension ViewController: PHPickerViewControllerDelegate {
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+
+        guard let itemProvider = results.first?.itemProvider,
+              itemProvider.canLoadObject(ofClass: UIImage.self) else { return }
+
+        itemProvider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
+            guard let image = object as? UIImage else { return }
+            DispatchQueue.main.async {
+                self?.imageView.image = image
+            }
+        }
     }
 }
 

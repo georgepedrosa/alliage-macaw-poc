@@ -311,7 +311,7 @@ class CustomText: Group, CustomShape {
                 self?.delegate?.lastActiveShape = nil
                 return
             }
-            
+
             self?.isActive = !self!.isActive
             self?.delegate?.setLastActiveShape(newShape: self!)
         })

@@ -1,58 +1,26 @@
 //
-//  EventsExampleController.swift
-//  Example
+//  ViewController.swift
+//  alliage-macaw-poc
 //
 //  Created by Victor Sukochev on 02/03/2017.
 //  Copyright © 2017 Exyte. All rights reserved.
 //
 
 import UIKit
+import PhotosUI
 import Macaw
 
-enum Tool {
-    case freeDraw
-    case text
-    case line
-    case ellipse
-    case rect
-    case protractor
-    case arrow
-    case asterisk
-    case arc
-    case multiline
-    case delete
-    case selection
-    case none
-}
+/// Annotation drawing screen. All drawing state and rules live in
+/// DrawingViewModel; this controller only binds UIKit components to the view
+/// model and forwards user input (buttons, canvas touches, keyboard, text).
+class ViewController: UIViewController {
 
-protocol MacawViewDelegate {
-    var shapeTransformations: [Int:(dx:Double,dy:Double,scale:Double, angle:Double)] { get set }
-    func activateScrollView(enable: Bool)
-    func updatePlace(node: Node)
-    func setNewShape(shape: CustomShape)
-    var shapesGroup: Group { get set }
-    var activeTool: Tool { get set }
-    var stroke: Stroke { get }
-    var textColor: Color { get }
-    var inputTextView: UITextView { get }
-    var customTexts: [CustomText] { get set }
-    var isKeyboardShowing: Bool { get }
-    var lastActiveShape: CustomShape? { get set }
-}
+    // MARK: - Outlets
 
-class ViewController: UIViewController, MacawViewDelegate {
-    
-    var isNewShape: Bool = true
-    
-    var shapeActive: Bool = false
-    
-    var shapeTransformations: [Int:(dx:Double,dy:Double,scale:Double, angle:Double)] = [:]
-    
-    var transformHistory: [Int:(dx:Double,dy:Double,scale:Double, angle:Double)] = [:]
-        
     @IBOutlet weak var buttonsStackView: UIStackView!
-    @IBOutlet weak var scrollview: UIScrollView!
-    
+    @IBOutlet weak var imageScrollView: UIScrollView!
+
+    @IBOutlet weak var colorButton: UIButton!
     @IBOutlet weak var freeButton: UIButton!
     @IBOutlet weak var textButton: UIButton!
     @IBOutlet weak var lineButton: UIButton!
@@ -66,484 +34,370 @@ class ViewController: UIViewController, MacawViewDelegate {
     @IBOutlet weak var selectionButton: UIButton!
     @IBOutlet weak var handButton: UIButton!
     @IBOutlet weak var deleteButton: UIButton!
-    
-    var macawView = MacawView()
-    
-    var lastSelectedButton: UIButton!
-    
-    let messageInputContainerView: UIView = {
+
+    // MARK: - View models
+
+    private let viewModel = DrawingViewModel()
+    private let colorSelectorViewModel = ColorSelectorViewModel()
+
+    // MARK: - Subviews
+
+    private let backgroundView = UIView()
+    private let imageView = UIImageView()
+    private let macawView = MacawView()
+
+    private var colorSelectorPopup: ColorSelectorPopup!
+    private var selectorBackground: UIView!
+
+    private let messageInputContainerView: UIView = {
         let view = UIView()
-        view.backgroundColor = UIColor.white
+        view.backgroundColor = .white
         return view
     }()
-    
-    let inputTextView: UITextView = {
-        let textView = UITextView()
-        return textView
-    }()
-    
-    let stroke = Stroke(fill: Color.red, width: 4.0)
-    let textColor = Color.red
-    
-    var group: Group!
-    var canvas: Shape!
-    var shapesGroup: Group = Group()
-    var redoShapes: [Node] = []
-    
-    var newShape: CustomShape!
-    var lastActiveShape: CustomShape?
-    
-    var customTexts: [CustomText] = []
-    var isKeyboardShowing: Bool = false
-    
-    var drawingActive: Bool = true {
-        didSet {
-            if oldValue != drawingActive {
-                let first = group.contents.remove(at: 0)
-                group.contents.append(first)
-            }
-        }
-        willSet {
-            if !newValue {
-                activateScrollView(enable: true)
-            } else {
-                activateScrollView(enable: false)
-            }
-        }
-    }
-    
-    var activeTool: Tool = .none {
-        willSet {
-            if newValue == .none {
-                isNewShape = true
-                freeButton.isSelected = false
-                textButton.isSelected = false
-                lineButton.isSelected = false
-                rectButton.isSelected = false
-                circleButton.isSelected = false
-                protractorButton.isSelected = false
-                arcButton.isSelected = false
-                arrowButton.isSelected = false
-                asteriskButton.isSelected = false
-                multilineButton.isSelected = false
-                selectionButton.isSelected = false
-                handButton.isSelected = false
-                deleteButton.isSelected = false
-            }
-        }
-    }
-    
-    let image = #imageLiteral(resourceName: "Medical_X-Ray_imaging_AAR02_nevit")
-    var backgroundView = UIView()
-    
-    var bottomConstraint: NSLayoutConstraint?
-    
+
+    private let inputTextView = UITextView()
+
+    private var bottomConstraint: NSLayoutConstraint?
+
+    /// Rectangle shape where new shapes are drawn.
+    private var canvas: Shape!
+
+    /// Tool buttons indexed by the tool they activate, used to reflect the
+    /// active tool in the buttons' selected state.
+    private var toolButtons: [Annotation.Types: UIButton] = [:]
+
+    // MARK: - Lifecycle
+
     override func viewDidLoad() {
         super.viewDidLoad()
-        configMacawView()
-        createCanvas()
-        
+        setupScrollView()
+        setupBackgroundView()
+        setupMacawView()
+        setupCanvasEvents()
+        setupInputContainer()
+        setupColorSelector()
+        setupImageTool()
+        bindViewModel()
+    }
+
+    // MARK: - View model binding
+
+    private func bindViewModel() {
+        toolButtons = [
+            .freeDrawing: freeButton,
+            .text: textButton,
+            .line: lineButton,
+            .rect: rectButton,
+            .ellipse: circleButton,
+            .protractor: protractorButton,
+            .arc: arcButton,
+            .arrow: arrowButton,
+            .asterisk: asteriskButton,
+            .multiline: multilineButton
+        ]
+
+        viewModel.activeTool.bindAndFire { [weak self] tool in
+            self?.toolButtons.forEach { $1.isSelected = ($0 == tool) }
+        }
+
+        viewModel.isSelectionModeActive.bindAndFire { [weak self] isActive in
+            self?.selectionButton.isSelected = isActive
+        }
+
+        viewModel.isScrollEnabled.bindAndFire { [weak self] isEnabled in
+            self?.imageScrollView.isScrollEnabled = isEnabled
+            self?.imageScrollView.pinchGestureRecognizer?.isEnabled = isEnabled
+        }
+
+        viewModel.isTextEditingActive.bind { [weak self] isActive in
+            if isActive {
+                self?.inputTextView.becomeFirstResponder()
+            } else {
+                self?.inputTextView.resignFirstResponder()
+            }
+        }
+
+        // New shapes are drawn with the color last picked in the selector.
+        colorSelectorViewModel.selectedColorValue.bindAndFire { [weak self] colorValue in
+            self?.viewModel.strokeColorValue = colorValue
+        }
+
+        colorSelectorViewModel.onCancel = { [weak self] in
+            self?.selectorBackground.isHidden = true
+        }
+
+        colorSelectorViewModel.onConfirm = { [weak self] color, annotationId in
+            self?.viewModel.applyColor(color, toAnnotationId: annotationId)
+            self?.selectorBackground.isHidden = true
+        }
+    }
+
+    // MARK: - Setup
+
+    private func setupScrollView() {
+        imageScrollView.delegate = self
+        imageScrollView.bounces = false
+        imageScrollView.bouncesZoom = false
+        imageScrollView.minimumZoomScale = 1.0
+    }
+
+    private func setupBackgroundView() {
+        imageScrollView.addSubview(backgroundView)
+
+        backgroundView.snp.makeConstraints { make in
+            make.center.equalTo(imageScrollView)
+            make.size.equalTo(imageScrollView)
+        }
+
+        imageView.backgroundColor = .darkGray
+        imageView.contentMode = .scaleAspectFit
+        imageView.clipsToBounds = true
+
+        imageScrollView.contentSize = CGSize(width: backgroundView.frame.width, height: backgroundView.frame.height)
+
+        backgroundView.addSubview(imageView)
+
+        imageView.snp.makeConstraints { make in
+            make.center.equalTo(backgroundView)
+            make.size.equalTo(backgroundView)
+        }
+    }
+
+    private func setupMacawView() {
+        macawView.backgroundColor = .clear
+        backgroundView.addSubview(macawView)
+
+        macawView.snp.makeConstraints { make in
+            make.center.equalTo(imageView)
+            make.size.equalTo(imageView)
+        }
+
+        canvas = Shape(
+            form: Rect(x: 0, y: 0, w: Double(UIScreen.main.bounds.width), h: Double(UIScreen.main.bounds.height)),
+            fill: Color.clear,
+            stroke: Stroke(fill: Color.clear, width: 1.0)
+        )
+
+        macawView.node = viewModel.makeSceneRoot(canvas: canvas)
+    }
+
+    private func setupCanvasEvents() {
+        canvas.onTouchPressed { [weak self] event in
+            self?.viewModel.canvasTouchBegan(at: event.points.first?.location(in: .scene))
+        }
+
+        canvas.onTouchMoved { [weak self] event in
+            guard let location = event.points.first?.location(in: .scene) else { return }
+            self?.viewModel.canvasTouchMoved(to: location)
+        }
+
+        canvas.onTouchReleased { [weak self] _ in
+            self?.viewModel.canvasTouchEnded()
+        }
+    }
+
+    private func setupColorSelector() {
+        colorButton.setColoredButtonText()
+
+        colorSelectorPopup = ColorSelectorPopup(frame: .zero)
+        colorSelectorPopup.viewModel = colorSelectorViewModel
+
+        selectorBackground = UIView()
+        selectorBackground.backgroundColor = UIColor.black.withAlphaComponent(0.5)
+        view.addSubview(selectorBackground)
+        selectorBackground.snp.makeConstraints { make in
+            make.edges.equalToSuperview()
+        }
+
+        selectorBackground.addSubview(colorSelectorPopup)
+        colorSelectorPopup.snp.makeConstraints { make in
+            make.width.equalTo(300)
+            make.height.equalTo(330)
+            make.center.equalToSuperview()
+        }
+
+        selectorBackground.isHidden = true
+        view.bringSubviewToFront(selectorBackground)
+    }
+
+    /// Adds an "Image" tool button to the toolbar that lets the user pick a
+    /// photo to display as the drawing background.
+    private func setupImageTool() {
+        let imageToolButton = UIButton(type: .roundedRect)
+        imageToolButton.setTitle("Image", for: .normal)
+        imageToolButton.addTarget(self, action: #selector(imageTool), for: .touchUpInside)
+        buttonsStackView.insertArrangedSubview(imageToolButton, at: 0)
+    }
+
+    private func setupInputContainer() {
         view.addSubview(messageInputContainerView)
         messageInputContainerView.translatesAutoresizingMaskIntoConstraints = false
+
         messageInputContainerView.leadingAnchor.constraint(equalTo: view.leadingAnchor).isActive = true
         messageInputContainerView.trailingAnchor.constraint(equalTo: view.trailingAnchor).isActive = true
         messageInputContainerView.heightAnchor.constraint(equalToConstant: 48).isActive = true
-        
-        bottomConstraint = NSLayoutConstraint(item: messageInputContainerView, attribute: .bottom, relatedBy: .equal, toItem: view, attribute: .bottom, multiplier: 1, constant: 0)
-        view.addConstraint(bottomConstraint!)
-        
-        setupInputComponents()
-        configInputNotifications()
-    }
-    
-    func setupInputComponents() {
+
+        bottomConstraint = messageInputContainerView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+        bottomConstraint?.isActive = true
+
         messageInputContainerView.addSubview(inputTextView)
         inputTextView.translatesAutoresizingMaskIntoConstraints = false
-        inputTextView.leadingAnchor.constraint(equalTo: messageInputContainerView.leadingAnchor, constant: 8).isActive = true
+        inputTextView.leadingAnchor.constraint(equalTo: messageInputContainerView.leadingAnchor).isActive = true
         inputTextView.trailingAnchor.constraint(equalTo: messageInputContainerView.trailingAnchor).isActive = true
         inputTextView.bottomAnchor.constraint(equalTo: messageInputContainerView.bottomAnchor).isActive = true
         inputTextView.topAnchor.constraint(equalTo: messageInputContainerView.topAnchor).isActive = true
         messageInputContainerView.isHidden = true
         inputTextView.delegate = self
-    }
-    
-    func configInputNotifications() {
+
         NotificationCenter.default.addObserver(self, selector: #selector(handleKeyboardNotification), name: UIResponder.keyboardWillShowNotification, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(handleKeyboardNotification), name: UIResponder.keyboardWillHideNotification, object: nil)
     }
-    
-    @objc func handleKeyboardNotification(notification: NSNotification) {
-        
-        if let userInfo = notification.userInfo {
-            let keyboardFrame = (userInfo[UIResponder.keyboardFrameEndUserInfoKey] as! NSValue).cgRectValue
-            
-            isKeyboardShowing = notification.name == UIResponder.keyboardWillShowNotification //storing keyboard state for future reference on text events
-            
-            bottomConstraint?.constant = isKeyboardShowing ? -keyboardFrame.height : 0 //sets inputView constraint according to keyboard height
-            self.messageInputContainerView.isHidden = !self.messageInputContainerView.isHidden
 
-            UIView.animate(withDuration: 0, delay: 0, options: UIView.AnimationOptions.curveEaseOut, animations: {
-                self.view.layoutIfNeeded()
-            }) { (completed) in
-            }
-        }
-    }
+    // MARK: - Keyboard
 
-    func createCanvas() {
-        self.canvas = Shape(form: Rect(x: 0, y: 0, w: Double(image.size.width), h: Double(image.size.height)), fill: Color.clear, stroke: Stroke(fill: Color.red, width: 2.0)) //creating background canvas
-        
-        var startPoint = Point()
-        
-        // creating new shape during first touch on canvas
-        canvas.onTouchPressed { event in
-            
-            if self.selectionButton.isSelected {
-                if self.lastActiveShape != nil {
-                    self.lastActiveShape?.isActive = false
-                    self.lastActiveShape = nil
-                }
-            }
-            
-            guard let loc = event.points.first?.location(in: .scene)  else { return }
-            
-            startPoint = loc //stores initial touch point of new shape to be referenced on subsequent events
-            
-            self.redoShapes = [] //creating new shape empties redo shapes array
-            
-            //stores new shape to be referenced on subsequent events
-            switch self.activeTool {
-            case .selection, .delete, .none:
-                return
-            case .freeDraw:
-                self.newShape = FreeDrawing(startPoint: startPoint, lastPoint: startPoint, stroke: self.stroke)
-            case .text:
-                return //text shape only added to canvas after touch released event
-            case .line:
-                self.newShape = CustomLine(startPoint: startPoint, lastPoint: startPoint, stroke: self.stroke)
-            case .ellipse:
-                self.newShape = CustomEllipse(startPoint: startPoint, lastPoint: startPoint, stroke: self.stroke)
-            case .rect:
-                self.newShape = CustomRect(startPoint: startPoint, lastPoint: startPoint, stroke: self.stroke)
-            case .arrow:
-                self.newShape = Arrow(startPoint: startPoint, lastPoint: startPoint, stroke: self.stroke)
-            case .protractor:
-                self.newShape = Protractor(p0: startPoint, p1: startPoint, p2: startPoint, delegate: self, stroke: self.stroke)
-            case .asterisk:
-                self.newShape = Asterisk(startPoint: startPoint, lastPoint: startPoint, stroke: self.stroke)
-            case .arc:
-                self.newShape = CustomArc(p0: startPoint, p1: startPoint, p2: startPoint, delegate: self, stroke: self.stroke)
-            case .multiline:
-                if self.isNewShape {
-                    self.newShape = Multiline(startPoint: startPoint, lastPoint: startPoint, stroke: self.stroke)
-                } else {
-                    if let multiline = self.newShape as? Multiline {
-                        multiline.newPoint(point: startPoint)
-                    }
-                    return
-                }
-            }
-            self.setNewShape(shape: self.newShape)
-            self.shapesGroup.contents.append(self.newShape)
-        }
-        
-        // resizing new shape when moving first touch
-        canvas.onTouchMoved { (event) in
-            if self.activeTool == .none || self.activeTool == .delete || self.activeTool == .text || self.activeTool == .multiline || self.selectionButton.isSelected { return }
-            guard let loc = event.points.first?.location(in: .scene) else { return }
-            self.newShape.updateForm(startPoint: startPoint, lastPoint: loc) //updates form of newly created shape while initial touch isn't released
-            if self.activeTool == .freeDraw {
-                startPoint = loc //Free Draw line creation: start point is the last touched point
-            }
-        }
-        
-        // leaving new shape on canvas when releasing first touch
-        canvas.onTouchReleased { (event) in
-            
-            switch self.activeTool {
-            case .none, .delete, .selection:
-                return
-            case .text:
-                if self.isKeyboardShowing {
-                    self.inputTextView.resignFirstResponder()
-                    return
-                }
-                let customText = CustomText(text: "", startPoint: startPoint, color: self.textColor)
-                customText.delegate = self
-                self.customTexts.append(customText) //stores all created texts
-                self.shapeTransformations[customText.hash] = (0,0, 1, 0)
-                customText.setTransformEvents(startPoint: startPoint)
-                self.setNewShape(shape: customText)
-                self.inputTextView.becomeFirstResponder() //always displays keyboard after creating text
-                return //adds newly created text to shapes array and ignores subsequent events
-            case .multiline:
-                if let multiline = self.newShape as? Multiline {
-                    if self.isNewShape {
-                        self.shapeTransformations[self.newShape.hash] = (0,0,1,0)
-                        multiline.delegate = self
-                        multiline.setTransformEvents()
-                        self.setDeleteEvent(node: self.newShape)
-                        self.isNewShape = false
-                        //self.setNewShape(shape: self.newShape)
-                    } else { return }
-                }
-            default:
-                self.shapeTransformations[self.newShape.hash] = (0,0, 1, 0)
-                self.newShape.delegate = self
-                self.newShape.setTransformEvents()
-                self.setDeleteEvent(node: self.newShape)
-                //self.setNewShape(shape: self.newShape)
-                return
-            }
-        }
-        
-        group = Group(contents: [shapesGroup, canvas])
-        macawView.node = group
-    }
-    
-    func recreateShape(shape: CustomShape, startPoint: Point, loc: Point) {
-        self.shapesGroup.contents.removeLast()
-        shape.updateForm(startPoint: Point(0, 0), lastPoint: Point(loc.x - startPoint.x, loc.y - startPoint.y))
-        shape.place = Transform.move(dx: startPoint.x, dy: startPoint.y).scale(sx: 1, sy: 1)
-        self.shapeTransformations[self.newShape.hash] = (startPoint.x,startPoint.y, 1, 0)
-        self.shapesGroup.contents.append(shape)
-    }
-    
-    func setDeleteEvent(node: CustomShape) {
-        node.onTap(f: { (event) in
-            if self.activeTool == .none { return }
-            guard let node = event.node as? CustomShape else { print("problem on panel pan")
-                return
-            }
-            if self.activeTool == .delete {
-                self.shapesGroup.contents.removeAll(where: { (shape) -> Bool in
-                    shape.hash == node.hash
-                })
-            } else {
-                node.isActive = !node.isActive
-                self.setNewShape(shape: node)
-            }
-        })
-    }
+    @objc private func handleKeyboardNotification(notification: NSNotification) {
+        guard let userInfo = notification.userInfo,
+              let keyboardFrame = (userInfo[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue else { return }
 
-    func updatePlace(node: Node) {
-        let shape = node as! CustomShape
-        let center = shape.getCenter()
-        let transform = self.shapeTransformations[node.hash]
-        node.place = Transform.move(dx: transform!.dx + center!.x, dy: transform!.dy + center!.y).scale(sx: transform!.scale, sy: transform!.scale).rotate(angle: transform!.angle).move(dx: -center!.x, dy: -center!.y)
-    }
+        let isKeyboardShowing = notification.name == UIResponder.keyboardWillShowNotification
 
-    func configMacawView(){
-        
-        activateScrollView(enable: false)
-        scrollview.delegate = self
-        scrollview.bounces = false
-        scrollview.bouncesZoom = false
-        scrollview.minimumZoomScale = 1.0
-        
-        scrollview.addSubview(backgroundView)
-        backgroundView.translatesAutoresizingMaskIntoConstraints = false
-        backgroundView.centerXAnchor.constraint(equalTo: scrollview.centerXAnchor).isActive = true
-        backgroundView.centerYAnchor.constraint(equalTo: scrollview.centerYAnchor).isActive = true
-        backgroundView.widthAnchor.constraint(equalTo:scrollview.widthAnchor).isActive = true
-        backgroundView.heightAnchor.constraint(equalTo:scrollview.heightAnchor).isActive = true
-        
-        let imageView = UIImageView()
-        imageView.image = image
-        imageView.translatesAutoresizingMaskIntoConstraints = false
-        
-        scrollview.contentSize = CGSize(width: backgroundView.frame.width, height: backgroundView.frame.height)
+        // On iPad with a hardware keyboard attached, focusing a text field posts
+        // a zero-height "keyboard will hide" notification (the software keyboard is
+        // suppressed). Ignore it so it isn't treated as a real dismissal, which
+        // would end text editing and delete the just-created empty text.
+        if !isKeyboardShowing && keyboardFrame.height == 0 { return }
 
-        backgroundView.addSubview(imageView)
-        
-        imageView.centerXAnchor.constraint(equalTo: backgroundView.centerXAnchor).isActive = true
-        imageView.centerYAnchor.constraint(equalTo: backgroundView.centerYAnchor).isActive = true
-        imageView.widthAnchor.constraint(equalTo:backgroundView.widthAnchor).isActive = true
-        imageView.heightAnchor.constraint(equalTo:backgroundView.heightAnchor).isActive = true
-        
-        macawView.backgroundColor = .clear
-        macawView.translatesAutoresizingMaskIntoConstraints = false
-        backgroundView.addSubview(macawView)
-        
-        macawView.centerXAnchor.constraint(equalTo: imageView.centerXAnchor).isActive = true
-        macawView.centerYAnchor.constraint(equalTo: imageView.centerYAnchor).isActive = true
-        macawView.widthAnchor.constraint(equalTo:imageView.widthAnchor).isActive = true
-        macawView.heightAnchor.constraint(equalTo:imageView.heightAnchor).isActive = true
-    }
-    
-    func activateScrollView(enable: Bool) {
-        scrollview.isScrollEnabled = enable
-        scrollview.pinchGestureRecognizer?.isEnabled = enable
-    }
-    
-    func setNewShape(shape: CustomShape) {
-        if shape.isActive {
-            if self.lastActiveShape != nil {
-                self.lastActiveShape!.isActive = false
+        viewModel.isKeyboardVisible = isKeyboardShowing
+
+        if isKeyboardShowing {
+            bottomConstraint?.constant = -keyboardFrame.height
+            if viewModel.isTextEditingActive.value {
+                messageInputContainerView.isHidden = false
             }
-            self.lastActiveShape = shape
         } else {
-            self.lastActiveShape = nil
+            bottomConstraint?.constant = 0
+            messageInputContainerView.isHidden = true
+            viewModel.isTextEditingActive.value = false
         }
+
+        view.layoutIfNeeded()
     }
-    
+
+    // MARK: - Actions
+
     @IBAction func freeDrawingTool(_ sender: UIButton) {
-        toolSelected()
-        activeTool = .freeDraw
-        freeButton.isSelected = true
-
-//        if lastSelectedButton != freeButton {
-//            if lastSelectedButton != nil {
-//                lastSelectedButton.isSelected = false
-//            }
-//            freeButton.isSelected = true
-//            lastSelectedButton = freeButton
-//        }
+        viewModel.selectTool(.freeDrawing)
     }
-    
+
     @IBAction func textTool(_ sender: UIButton) {
-        toolSelected()
-        activeTool = .text
-        textButton.isSelected = true
-//        if lastSelectedButton != textButton {
-//            if lastSelectedButton != nil {
-//                lastSelectedButton.isSelected = false
-//            }
-//            textButton.isSelected = true
-//            lastSelectedButton = textButton
-//        }
+        viewModel.selectTool(.text)
     }
-    
+
     @IBAction func activeLineTool(_ sender: UIButton) {
-        toolSelected()
-        activeTool = .line
-        lineButton.isSelected = true
-
+        viewModel.selectTool(.line)
     }
-    
+
     @IBAction func activeRectTool(_ sender: UIButton) {
-        toolSelected()
-        activeTool = .rect
-        rectButton.isSelected = true
-    }
-    
-    @IBAction func activeCircleTool(_ sender: Any) {
-        toolSelected()
-        activeTool = .ellipse
-        circleButton.isSelected = true
-    }
-    
-    @IBAction func activeShapeTool(_ sender: Any) {
-        toolSelected()
-        activeTool = .protractor
-        protractorButton.isSelected = true
-    }
-    
-    @IBAction func activeArrowTool(_ sender: Any) {
-        toolSelected()
-        activeTool = .arrow
-        arrowButton.isSelected = true
-    }
-    
-    @IBAction func activeAsteriskTool(_ sender: Any) {
-        toolSelected()
-        activeTool = .asterisk
-        asteriskButton.isSelected = true
-    }
-    
-    @IBAction func activateArcTool(_ sender: UIButton) {
-        toolSelected()
-        activeTool = .arc
-        arcButton.isSelected = true
-    }
-    
-    @IBAction func activateMultilineTool(_ sender: UIButton) {
-        toolSelected()
-        activeTool = .multiline
-        multilineButton.isSelected = true
-    }
-    
-    @IBAction func activateSelectionTool(_ sender: Any) {
-        activeTool = .none
-        drawingActive = false
-        activeTool = .selection
-        selectionButton.isSelected = true
+        viewModel.selectTool(.rect)
     }
 
-    @IBAction func undoTool(_ sender: Any) {
-//        if let undoneAction = macawActions.popLast() {
-//            let node = group.contents.first { (node) -> Bool in
-//                node.hash == undoneAction.nodeHash
-//            }
-//
-//            if node != nil {
-//
-//                let shape = node as! CustomShape
-//
-//                if undoneAction.type == ActionType.create {
-//
-//                } else {
-//
-//                    let transformation = (dx: -undoneAction.transformation!.dx, dy: -undoneAction.transformation!.dy, scale: undoneAction.transformation!.scale, angle: undoneAction.transformation!.scale)
-//                    shapeTransformations[shape.hash] = transformation
-//                    updatePlace(node: shape)
-//                }
-//            }
-//        }
-        
-        isNewShape = true
-        if let undoneNode = shapesGroup.contents.popLast() {
-            if let freeDrawing = undoneNode as? FreeDrawing {
-                freeDrawing.deleteShape()
-            }
-            if let text = undoneNode as? CustomText {
-                text.deleteShape()
-            }
-            redoShapes.append(undoneNode)
-        }
+    @IBAction func activeCircleTool(_ sender: Any) {
+        viewModel.selectTool(.ellipse)
     }
-    
-    @IBAction func redoTool(_ sender: Any) {
-        isNewShape = true
-        if let redoneNode = redoShapes.popLast() {
-            if let freeDrawing = redoneNode as? FreeDrawing {
-                freeDrawing.redoShape()
-            }
-            if let text = redoneNode as? CustomText {
-                text.redoShape()
-            }
-            shapesGroup.contents.append(redoneNode)
-        }
+
+    @IBAction func activeShapeTool(_ sender: Any) {
+        viewModel.selectTool(.protractor)
     }
-    
+
+    @IBAction func activeArrowTool(_ sender: Any) {
+        viewModel.selectTool(.arrow)
+    }
+
+    @IBAction func activeAsteriskTool(_ sender: Any) {
+        viewModel.selectTool(.asterisk)
+    }
+
+    @IBAction func activateArcTool(_ sender: UIButton) {
+        viewModel.selectTool(.arc)
+    }
+
+    @IBAction func activateMultilineTool(_ sender: UIButton) {
+        viewModel.selectTool(.multiline)
+    }
+
+    @IBAction func activateSelectionTool(_ sender: Any) {
+        viewModel.toggleSelectionMode()
+    }
+
     @IBAction func deleteTool(_ sender: UIButton) {
-        activeTool = .none
-        drawingActive = false
-        activeTool = .delete
-        deleteButton.isSelected = true
+        viewModel.deleteActiveShape()
     }
-    
-    func toolSelected() {
-        activateScrollView(enable: false)
-        activeTool = .none
-        drawingActive = true
+
+    @IBAction func colorTool(_ sender: UIButton) {
+        colorSelectorViewModel.annotationId = viewModel.activeAnnotationId
+        selectorBackground.isHidden = false
+    }
+
+    @objc private func imageTool() {
+        guard #available(iOS 14.0, *) else { return }
+
+        var configuration = PHPickerConfiguration()
+        configuration.filter = .images
+        configuration.selectionLimit = 1
+
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = self
+        present(picker, animated: true)
     }
 }
 
+// MARK: - PHPickerViewControllerDelegate
+
+@available(iOS 14.0, *)
+extension ViewController: PHPickerViewControllerDelegate {
+
+    func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+        picker.dismiss(animated: true)
+
+        guard let itemProvider = results.first?.itemProvider,
+              itemProvider.canLoadObject(ofClass: UIImage.self) else { return }
+
+        itemProvider.loadObject(ofClass: UIImage.self) { [weak self] object, _ in
+            guard let image = object as? UIImage else { return }
+            DispatchQueue.main.async {
+                self?.imageView.image = image
+            }
+        }
+    }
+}
+
+// MARK: - UIScrollViewDelegate
+
 extension ViewController: UIScrollViewDelegate {
+
     func viewForZooming(in scrollView: UIScrollView) -> UIView? {
         return backgroundView
     }
 }
 
+// MARK: - UITextViewDelegate
+
 extension ViewController: UITextViewDelegate {
-    
+
     func textViewDidBeginEditing(_ textView: UITextView) {
-        let customText = customTexts.last
-        textView.text = customText?.textNode.text
+        guard textView == inputTextView else { return }
+        textView.text = viewModel.editingText
     }
-    
+
     func textViewDidChange(_ textView: UITextView) {
-        let customText = customTexts.last
-        customText?.setText(text: textView.text ?? "")
+        guard textView == inputTextView else { return }
+        if let adjustedText = viewModel.updateEditingText(textView.text ?? "") {
+            textView.text = adjustedText
+        }
+    }
+
+    func textViewDidEndEditing(_ textView: UITextView) {
+        guard textView == inputTextView else { return }
+        viewModel.endTextEditing(with: textView.text ?? "")
     }
 }
